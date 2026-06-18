@@ -1,0 +1,77 @@
+{
+  "_comment": "Sample Read.AI workspace webhook payload (trigger=meeting_end). From Read.AI's Getting Started with Webhooks docs. meeting_end is self-contained; meeting_start sends only: session_id, trigger, title, start_time, owner, platform, platform_meeting_id, request_id. Signature is in the X-Read-Signature header. (The original doc sample had a missing comma after the transcript object; corrected here.)",
+  "session_id": "SESSIONID",
+  "trigger": "meeting_end",
+  "title": "Meeting Title",
+  "start_time": "2026-01-01T00:00:00Z",
+  "end_time": "2026-01-01T01:00:00Z",
+  "participants": [
+    {
+      "name": "Participant One",
+      "first_name": "Participant",
+      "last_name": "One",
+      "email": "participant_one@company.com"
+    },
+    {
+      "name": "Participant Two",
+      "first_name": "Participant",
+      "last_name": "Two",
+      "email": null
+    }
+  ],
+  "owner": {
+    "name": "Participant One",
+    "first_name": "Participant",
+    "last_name": "One",
+    "email": "participant_one@company.com"
+  },
+  "summary": "Meeting summary goes here...",
+  "action_items": [
+    { "text": "Action item one" },
+    { "text": "Action item two" }
+  ],
+  "key_questions": [
+    { "text": "Key question one?" },
+    { "text": "Key question two?" }
+  ],
+  "topics": [
+    { "text": "Topic one" },
+    { "text": "Topic two" }
+  ],
+  "report_url": "https://app.read.ai/analytics/meetings/SESSIONID",
+  "chapter_summaries": [
+    {
+      "title": "Chapter one",
+      "description": "First chapter description",
+      "topics": [ { "text": "Topic one" } ]
+    },
+    {
+      "title": "Chapter two",
+      "description": "Second chapter description",
+      "topics": [ { "text": "Topic two" } ]
+    }
+  ],
+  "transcript": {
+    "speaker_blocks": [
+      {
+        "start_time": "1719514000000",
+        "end_time": "1719514001000",
+        "speaker": { "name": "Speaker 1" },
+        "words": "Good morning everyone!"
+      },
+      {
+        "start_time": "1719514002000",
+        "end_time": "1719514003000",
+        "speaker": { "name": "Speaker 2" },
+        "words": "Hi!"
+      }
+    ],
+    "speakers": [
+      { "name": "Speaker 1" },
+      { "name": "Speaker 2" }
+    ]
+  },
+  "platform_meeting_id": "abc-defg-hij",
+  "platform": "meet",
+  "request_id": "01KKVQZ19X57NMNFTS8YXJNZE4"
+}
