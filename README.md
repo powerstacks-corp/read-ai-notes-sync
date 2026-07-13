@@ -3,7 +3,9 @@
 Turn [Read.AI](https://www.read.ai) meeting reports into an organized, team-shared OneNote notebook and
 Salesforce activity, automatically.
 
-> **Status:** design complete, implementation in progress. This README is the spec.
+> **Status:** the going-forward webhook sync is implemented (PowerShell Azure Function) and the
+> one-time setup script is ready. Remaining: the ARM template / Deploy-to-Azure button, then the
+> optional Salesforce logging and historical backfill. OneNote-only for now.
 
 ## What it does
 
@@ -45,7 +47,49 @@ notebook shared with its members by default. On deploy you can either:
 - **Auto-create** a default group (for example "Read.AI Meeting Notes"), or
 - **Use an existing** group/notebook (`use-existing-group` parameter).
 
+## Repository layout
+
+```text
+src/                              PowerShell Azure Functions app (the webhook)
+  ReadAiWebhook/                  HTTP-triggered function: meeting_end -> OneNote
+  Modules/ReadAiNotes.psm1        signature, customer derivation, Graph/OneNote, HTML render
+  host.json, profile.ps1, requirements.psd1, local.settings.json.sample
+setup/Setup-ReadAiNotesSync.ps1   one-time app registration + M365 group/notebook setup
+docs/                             webhook payload sample
+```
+
+## Setup
+
+Run once as a Global Administrator (needs the `Microsoft.Graph.Authentication` module):
+
+```powershell
+Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+./setup/Setup-ReadAiNotesSync.ps1
+```
+
+It registers the Entra app (Graph `Notes.ReadWrite.All` + `Group.ReadWrite.All`, admin-consented),
+creates the **Read.AI Meeting Notes** M365 group and its notebook, and prints the settings the
+Function needs: `TENANT_ID`, `CLIENT_ID`, `CLIENT_SECRET`, `GROUP_ID`, `NOTEBOOK_ID`. Add your Read.AI
+`READAI_SIGNING_KEY` (from **Integrations → Workspace**) and `INTERNAL_DOMAINS`.
+
+## Run locally
+
+Copy `src/local.settings.json.sample` to `src/local.settings.json`, fill in the settings, then:
+
+```text
+cd src
+func start
+```
+
+`meeting_start` events are ignored; each `meeting_end` writes one page under a section named for the
+external attendee's company (no external attendee -> the **Internal** section). Re-delivered events are
+idempotent (a page with the same title is skipped).
+
 ## Deploy
+
+> **Remaining work:** the ARM template and Deploy-to-Azure button are not built yet. Until then, publish
+> the `src/` app to a PowerShell Function App with `func azure functionapp publish <name>` and set the
+> settings from the setup script.
 
 Free and open source. The ARM template provisions an Azure Function App (plus storage and Application
 Insights), and the Deploy-to-Azure button reads the template straight from this public repo.
