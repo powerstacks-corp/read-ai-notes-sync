@@ -1,24 +1,35 @@
 # Read AI Notes Sync
 
-Turn [Read.AI](https://www.read.ai) meeting reports into an organized, team-shared OneNote notebook and
-Salesforce activity, automatically.
+Turn [Read.AI](https://www.read.ai) meeting reports into an organized, team-shared OneNote notebook,
+automatically.
 
-> **Status:** the going-forward webhook sync is implemented (PowerShell Azure Function) and the
-> one-time setup script is ready. Remaining: the ARM template / Deploy-to-Azure button, then the
-> optional Salesforce logging and historical backfill. OneNote-only for now.
+> **Status:** implemented as a scheduled **Azure Automation runbook** (pull model, **Managed Identity**,
+> no client secret, no public endpoint). OneNote-only for now; Salesforce logging is a later phase.
 
 ## What it does
 
-Read.AI captures meeting summaries, action items, topics, and transcripts. This tool listens for
-Read.AI's **workspace webhook** and, for each completed meeting:
+Read.AI captures meeting summaries, action items, topics, and transcripts. This tool runs as a scheduled
+Azure Automation runbook that polls Read.AI's REST API and, for each completed meeting since the last run:
 
-- Writes a page into a shared **OneNote** notebook, organized as one **section per customer** and one
-  **page per meeting**.
-- Logs the meeting against the matching **Salesforce** account/contact.
+- Writes a page into a shared **OneNote** notebook, one **section per customer** and one **page per
+  meeting**.
 
-The "customer" for a meeting is derived from the external attendee's email domain (for example
-`jdoe@contoso.com` maps to Contoso), which is also the key used to match the Salesforce account.
-Meetings with no external attendee go to an "Internal" section.
+The first run **backfills** recent history; later runs sync only new meetings. Writes are **idempotent**
+(a page with the same title is skipped) and progress is tracked with a **watermark**.
+
+## Architecture
+
+```text
+Azure Automation runbook (scheduled)  ──►  Microsoft Graph / OneNote
+  managed identity (no secret)               section per customer,
+  polls Read.AI REST API since watermark     page per meeting
+```
+
+- **Trigger:** a schedule (for example hourly). No inbound endpoint to secure.
+- **Source:** the Read.AI REST API (`GET /v1/meetings`, `GET /v1/meetings/{id}`), Bearer token.
+- **Auth:** the Automation account's **system-assigned managed identity**, granted Microsoft Graph
+  `Notes.ReadWrite.All`. No client secret.
+- **State:** a single Automation variable holds the last-synced meeting start time.
 
 ## Customer matching
 
@@ -45,95 +56,67 @@ The cascade:
 4. **No contact, but the domain matches an Account** maps to logging against the Account.
 5. **No match** maps to skipping Salesforce (still write the OneNote page); optionally list it for review.
 
-Salesforce records are **never auto-created** from a webhook by default. If account creation is ever
+Salesforce records are **never auto-created** from the sync by default. If account creation is ever
 enabled, it is opt-in and business-domains-only.
-
-## Architecture
-
-```
-Read.AI workspace webhook  ──►  Azure Function (HTTP)  ──►  OneNote (Microsoft Graph)
-  (every member's meetings)       verify signature             section per customer,
-                                   derive customer              page per meeting
-                                   write + push      └───────►  Salesforce
-```
-
-- **Source:** one Read.AI **workspace webhook** delivers every workspace member's meeting reports to a
-  single endpoint. A one-time **backfill** of historical meetings uses the Read.AI REST API
-  (`list_meetings` + `get_meeting_by_id`).
-- **Engine:** an **Azure Function** (HTTP trigger) verifies the `X-Read-Signature` header, dedups on
-  `request_id`, and keys each page on `session_id`.
-- **Payload:** the `meeting_end` webhook is self-contained (summary, action items, topics, transcript,
-  participants), so the Function needs no follow-up API call for new meetings. See
-  [`docs/read-ai-webhook-payload.sample.json`](docs/read-ai-webhook-payload.sample.json). Workspace
-  webhooks also fire a thin `meeting_start` event (no report yet), which the Function ignores.
 
 ## The shared notebook
 
 The notebook lives in a **Microsoft 365 group**, which provides a SharePoint site and a group OneNote
-notebook shared with its members by default. On deploy you can either:
-
-- **Auto-create** a default group (for example "Read.AI Meeting Notes"), or
-- **Use an existing** group/notebook (`use-existing-group` parameter).
+notebook shared with its members by default. The setup script auto-creates a group (default
+"Read.AI Meeting Notes") or reuses an existing one (`-UseExistingGroupId`).
 
 ## Repository layout
 
 ```text
-src/                              PowerShell Azure Functions app (the webhook)
-  ReadAiWebhook/                  HTTP-triggered function: meeting_end -> OneNote
-  Modules/ReadAiNotes.psm1        signature, customer derivation, Graph/OneNote, HTML render
-  host.json, profile.ps1, requirements.psd1, local.settings.json.sample
-setup/Setup-ReadAiNotesSync.ps1   one-time app registration + M365 group/notebook setup
-docs/                             webhook payload sample
+module/ReadAiNotes/               PowerShell module (import as an Automation module asset)
+  ReadAiNotes.psm1                customer derivation, Graph/OneNote, Read.AI client, HTML render
+  ReadAiNotes.psd1
+runbook/Sync-ReadAiNotes.ps1      the scheduled runbook: poll -> OneNote, watermark, backfill
+setup/Setup-ReadAiNotesSync.ps1   one-time: grant the managed identity + create the group/notebook
+docs/                             Read.AI webhook payload sample (field reference)
 ```
 
-## Setup
+## Setup and deploy
 
-Run once as a Global Administrator (needs the `Microsoft.Graph.Authentication` module):
+Free (Azure Automation free tier) and open source.
 
-```powershell
-Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
-./setup/Setup-ReadAiNotesSync.ps1
-```
+1. **Create an Automation account** and turn on its **system-assigned managed identity**
+   (Automation account -> Identity -> System assigned -> On). Note its **Object (principal) ID**.
+2. **Run the setup script** as a Global Administrator (needs `Microsoft.Graph.Authentication`). It grants
+   the managed identity Graph `Notes.ReadWrite.All` and creates the group + notebook, printing
+   `GROUP_ID` / `NOTEBOOK_ID`:
 
-It registers the Entra app (Graph `Notes.ReadWrite.All` + `Group.ReadWrite.All`, admin-consented),
-creates the **Read.AI Meeting Notes** M365 group and its notebook, and prints the settings the
-Function needs: `TENANT_ID`, `CLIENT_ID`, `CLIENT_SECRET`, `GROUP_ID`, `NOTEBOOK_ID`. Add your Read.AI
-`READAI_SIGNING_KEY` (from **Integrations → Workspace**) and `INTERNAL_DOMAINS`.
+   ```powershell
+   Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+   ./setup/Setup-ReadAiNotesSync.ps1 -AutomationAccountName <automation-account-name>
+   #   or: -ManagedIdentityObjectId <object-id>
+   ```
 
-## Run locally
+3. **Import the module:** zip the `module/ReadAiNotes` folder and import it under the Automation
+   account's **Shared Resources -> Modules** (runtime **PowerShell 7.x**).
+4. **Create the runbook:** add a **PowerShell 7.x** runbook named `Sync-ReadAiNotes`, paste
+   `runbook/Sync-ReadAiNotes.ps1`, and publish.
+5. **Set Automation variables:** `GROUP_ID`, `NOTEBOOK_ID`, `INTERNAL_DOMAINS`, optional
+   `CONSUMER_DOMAINS`, and `READAI_API_TOKEN` (**encrypted** — from Read.AI -> Integrations -> API).
+6. **Schedule it** (for example hourly). The first run backfills the last `BACKFILL_DAYS` (default 365).
 
-Copy `src/local.settings.json.sample` to `src/local.settings.json`, fill in the settings, then:
+## Run locally (for testing)
+
+Managed identity isn't available off-Azure, so provide a token another way: set `TENANT_ID`,
+`CLIENT_ID`, `CLIENT_SECRET` (a temporary app registration) or sign in with `Connect-AzAccount`, set the
+other settings as environment variables, then:
 
 ```text
-cd src
-func start
+pwsh ./runbook/Sync-ReadAiNotes.ps1
 ```
 
-`meeting_start` events are ignored; each `meeting_end` writes one page under a section named for the
-external attendee's company (no external attendee -> the **Internal** section). Re-delivered events are
-idempotent (a page with the same title is skipped).
+The watermark falls back to a local `.watermark` file when Automation variables aren't available.
 
-## Deploy
+## Confirm at deploy time
 
-> **Remaining work:** the ARM template and Deploy-to-Azure button are not built yet. Until then, publish
-> the `src/` app to a PowerShell Function App with `func azure functionapp publish <name>` and set the
-> settings from the setup script.
-
-Free and open source. The ARM template provisions an Azure Function App (plus storage and Application
-Insights), and the Deploy-to-Azure button reads the template straight from this public repo.
-
-You supply, as parameters / app settings:
-
-- Your Read.AI **webhook signing key**.
-- An **Entra app registration** with Microsoft Graph **`Notes.ReadWrite`** (and **`Group.ReadWrite.All`**
-  only if auto-creating the group).
-- **Salesforce** auth.
-
-Microsoft 365 group creation and the app registration are handled by a one-time **setup script**
-(Microsoft Graph), since those are not Azure resources an ARM template can create.
-
-After deploying, create the workspace webhook in Read.AI (**Integrations → Workspace** tab) pointed at
-the Function URL.
+- The Read.AI list **pagination cursor** parameter name (this uses `cursor` set to the last meeting id).
+- The **Automation managed-identity token** method (the runbook tries the `IDENTITY_ENDPOINT` env vars,
+  then falls back to `Connect-AzAccount -Identity`).
 
 ## License
 

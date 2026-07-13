@@ -1,22 +1,35 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-    One-time setup for Read AI Notes Sync: creates the Entra app registration and
-    the shared Microsoft 365 group / OneNote notebook, then prints the app settings
-    the Function needs.
+    One-time setup for Read AI Notes Sync (Automation-runbook path). Grants the
+    Automation account's managed identity the Graph permission it needs, creates
+    the shared Microsoft 365 group / OneNote notebook, and prints the Automation
+    variables to set.
 
 .DESCRIPTION
-    Run once by a Global Administrator (or Application Administrator + Groups
-    Administrator + Privileged Role Administrator). It:
-      1. Registers an Entra app with Microsoft Graph application permissions
-         Notes.ReadWrite.All (write OneNote) and Group.ReadWrite.All (create the group).
-      2. Creates a service principal and grants admin consent for those permissions.
-      3. Adds a client secret.
-      4. Creates (or reuses) a Microsoft 365 group and ensures it has a OneNote notebook.
-      5. Prints TENANT_ID / CLIENT_ID / CLIENT_SECRET / GROUP_ID / NOTEBOOK_ID.
+    Run once by a Global Administrator (or Privileged Role Admin + Groups Admin).
+    Prereq: the Automation account already exists with its **system-assigned
+    managed identity enabled** (Automation account -> Identity -> System assigned
+    -> On). Pass that identity's Object (principal) ID, or the Automation account
+    name to look it up.
 
-    Only the Microsoft.Graph.Authentication module is required:
+    Steps:
+      1. Grant the managed identity Microsoft Graph **Notes.ReadWrite.All**
+         (application) so the runbook can write OneNote pages. That is the only
+         permission the identity needs; it never creates groups.
+      2. Create (or reuse) a Microsoft 365 group and ensure it has a OneNote notebook.
+      3. Print GROUP_ID / NOTEBOOK_ID and the other Automation variables to set.
+
+    Only Microsoft.Graph.Authentication is required:
         Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+
+.PARAMETER ManagedIdentityObjectId
+    The Automation account's system-assigned managed identity Object (principal) ID
+    (Automation account -> Identity -> System assigned -> Object (principal) ID).
+
+.PARAMETER AutomationAccountName
+    Alternatively, the Automation account name; the managed-identity service
+    principal is looked up by display name.
 
 .PARAMETER GroupDisplayName
     Display name for the new M365 group. Default: "Read.AI Meeting Notes".
@@ -24,30 +37,22 @@
 .PARAMETER UseExistingGroupId
     Object ID of an existing M365 group to use instead of creating one.
 
-.PARAMETER AppName
-    Display name for the app registration. Default: "Read AI Notes Sync".
-
-.PARAMETER SecretMonths
-    Lifetime of the generated client secret, in months. Default: 24.
-
 .EXAMPLE
-    ./Setup-ReadAiNotesSync.ps1
-    ./Setup-ReadAiNotesSync.ps1 -UseExistingGroupId 00000000-0000-0000-0000-000000000000
+    ./Setup-ReadAiNotesSync.ps1 -ManagedIdentityObjectId 00000000-0000-0000-0000-000000000000
+    ./Setup-ReadAiNotesSync.ps1 -AutomationAccountName rdai-notes-automation
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'ByObjectId')]
 param(
+    [Parameter(ParameterSetName = 'ByObjectId', Mandatory)][string]$ManagedIdentityObjectId,
+    [Parameter(ParameterSetName = 'ByName', Mandatory)][string]$AutomationAccountName,
     [string]$GroupDisplayName = 'Read.AI Meeting Notes',
-    [string]$UseExistingGroupId,
-    [string]$AppName = 'Read AI Notes Sync',
-    [int]$SecretMonths = 24
+    [string]$UseExistingGroupId
 )
 
 $ErrorActionPreference = 'Stop'
 
-# Microsoft Graph fixed identifiers.
-$GraphAppId = '00000003-0000-0000-c000-000000000000'
+$GraphAppId             = '00000003-0000-0000-c000-000000000000'
 $Role_NotesReadWriteAll = '0c458cef-11f3-48c2-a568-c66751c238c0'   # Notes.ReadWrite.All (Application)
-$Role_GroupReadWriteAll = '62a82d76-70ea-41e2-9197-370581804d09'   # Group.ReadWrite.All (Application)
 
 if (-not (Get-Module -ListAvailable Microsoft.Graph.Authentication)) {
     throw "Microsoft.Graph.Authentication is not installed. Run: Install-Module Microsoft.Graph.Authentication -Scope CurrentUser"
@@ -64,59 +69,38 @@ function Graph {
 }
 
 Write-Host "Connecting to Microsoft Graph (an admin sign-in window will open)..." -ForegroundColor Cyan
-Connect-MgGraph -Scopes 'Application.ReadWrite.All','Group.ReadWrite.All','AppRoleAssignment.ReadWrite.All' -NoWelcome
-$ctx = Get-MgContext
-$tenantId = $ctx.TenantId
-Write-Host "  tenant: $tenantId  (signed in as $($ctx.Account))" -ForegroundColor DarkGray
+Connect-MgGraph -Scopes 'AppRoleAssignment.ReadWrite.All','Application.Read.All','Group.ReadWrite.All','Notes.ReadWrite.All' -NoWelcome
+$tenantId = (Get-MgContext).TenantId
 
-# --- 1. App registration -----------------------------------------------------
-Write-Host "Creating app registration '$AppName'..." -ForegroundColor Cyan
-$appBody = @{
-    displayName    = $AppName
-    signInAudience = 'AzureADMyOrg'
-    requiredResourceAccess = @(
-        @{
-            resourceAppId  = $GraphAppId
-            resourceAccess = @(
-                @{ id = $Role_NotesReadWriteAll; type = 'Role' },
-                @{ id = $Role_GroupReadWriteAll; type = 'Role' }
-            )
-        }
-    )
-}
-$app = Graph POST '/applications' $appBody
-$appObjectId = $app.id
-$clientId    = $app.appId
-Write-Host "  appId (CLIENT_ID): $clientId" -ForegroundColor DarkGray
-
-# --- 2. Service principal + admin consent ------------------------------------
-Write-Host "Creating service principal and granting admin consent..." -ForegroundColor Cyan
-$sp = Graph POST '/servicePrincipals' @{ appId = $clientId }
-$appSpId = $sp.id
-$graphSp = (Graph GET "/servicePrincipals?`$filter=appId eq '$GraphAppId'").value[0]
-$graphSpId = $graphSp.id
-
-foreach ($roleId in @($Role_NotesReadWriteAll, $Role_GroupReadWriteAll)) {
-    try {
-        Graph POST "/servicePrincipals/$appSpId/appRoleAssignments" @{
-            principalId = $appSpId; resourceId = $graphSpId; appRoleId = $roleId
-        } | Out-Null
-    } catch {
-        Write-Warning "  Could not auto-grant role $roleId ($($_.Exception.Message)). Grant admin consent manually in the portal."
+# --- 1. Resolve the managed identity's service principal ---
+if ($PSCmdlet.ParameterSetName -eq 'ByName') {
+    $filter = [Uri]::EscapeDataString("displayName eq '$AutomationAccountName' and servicePrincipalType eq 'ManagedIdentity'")
+    $sps = (Graph GET "/servicePrincipals?`$filter=$filter").value
+    if (-not $sps -or $sps.Count -eq 0) {
+        throw "No managed-identity service principal named '$AutomationAccountName'. Turn on the Automation account's system-assigned identity first."
     }
+    if ($sps.Count -gt 1) { Write-Warning "More than one managed identity named '$AutomationAccountName'; using the first." }
+    $miSpId = $sps[0].id
+} else {
+    $miSpId = $ManagedIdentityObjectId
+}
+$miSp = Graph GET "/servicePrincipals/$miSpId"
+Write-Host "Managed identity: $($miSp.displayName) ($miSpId)" -ForegroundColor DarkGray
+
+# --- 2. Grant Notes.ReadWrite.All (application) to the managed identity ---
+$graphSpId = (Graph GET "/servicePrincipals?`$filter=appId eq '$GraphAppId'").value[0].id
+$already = (Graph GET "/servicePrincipals/$miSpId/appRoleAssignments").value |
+    Where-Object { $_.appRoleId -eq $Role_NotesReadWriteAll -and $_.resourceId -eq $graphSpId }
+if ($already) {
+    Write-Host "Notes.ReadWrite.All already granted." -ForegroundColor DarkGray
+} else {
+    Graph POST "/servicePrincipals/$miSpId/appRoleAssignments" @{
+        principalId = $miSpId; resourceId = $graphSpId; appRoleId = $Role_NotesReadWriteAll
+    } | Out-Null
+    Write-Host "Granted Notes.ReadWrite.All to the managed identity." -ForegroundColor Green
 }
 
-# --- 3. Client secret --------------------------------------------------------
-Write-Host "Adding a client secret..." -ForegroundColor Cyan
-$secret = Graph POST "/applications/$appObjectId/addPassword" @{
-    passwordCredential = @{
-        displayName = 'read-ai-notes-sync'
-        endDateTime = (Get-Date).AddMonths($SecretMonths).ToString('o')
-    }
-}
-$clientSecret = $secret.secretText
-
-# --- 4. Group ----------------------------------------------------------------
+# --- 3. Group ---
 if ($UseExistingGroupId) {
     $groupId = $UseExistingGroupId
     $group = Graph GET "/groups/$groupId"
@@ -126,25 +110,21 @@ if ($UseExistingGroupId) {
     $nick = (($GroupDisplayName -replace '[^a-zA-Z0-9]', '')).ToLower()
     if (-not $nick) { $nick = 'readaimeetingnotes' }
     $group = Graph POST '/groups' @{
-        displayName     = $GroupDisplayName
-        mailNickname    = $nick
-        mailEnabled     = $true
-        securityEnabled = $false
-        groupTypes      = @('Unified')
+        displayName = $GroupDisplayName; mailNickname = $nick
+        mailEnabled = $true; securityEnabled = $false; groupTypes = @('Unified')
     }
     $groupId = $group.id
-    Write-Host "  group id (GROUP_ID): $groupId" -ForegroundColor DarkGray
+    Write-Host "  group id: $groupId" -ForegroundColor DarkGray
 }
 
-# --- 5. Notebook (provisioning can lag for a brand-new group) -----------------
+# --- 4. Notebook (provisioning can lag for a brand-new group) ---
 Write-Host "Ensuring the group has a OneNote notebook..." -ForegroundColor Cyan
 $notebookId = $null
 for ($try = 1; $try -le 6; $try++) {
     try {
         $nbs = Graph GET "/groups/$groupId/onenote/notebooks"
         if ($nbs.value -and $nbs.value.Count -gt 0) { $notebookId = $nbs.value[0].id; break }
-        $nb = Graph POST "/groups/$groupId/onenote/notebooks" @{ displayName = 'Meeting Notes' }
-        $notebookId = $nb.id; break
+        $notebookId = (Graph POST "/groups/$groupId/onenote/notebooks" @{ displayName = 'Meeting Notes' }).id; break
     } catch {
         Write-Host "  notebook not ready yet (attempt $try/6), waiting 20s..." -ForegroundColor DarkGray
         Start-Sleep -Seconds 20
@@ -154,19 +134,18 @@ if (-not $notebookId) {
     Write-Warning "Could not provision the notebook automatically. Open the group's OneNote once in the browser, then re-run with -UseExistingGroupId $groupId."
 }
 
-# --- Output ------------------------------------------------------------------
+# --- Output: Automation variables to set ---
 Write-Host "`n============================================================" -ForegroundColor Green
-Write-Host " Setup complete. Function app settings:" -ForegroundColor Green
+Write-Host " Setup complete. Set these as Automation variables:" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Green
-$settings = [ordered]@{
-    TENANT_ID        = $tenantId
-    CLIENT_ID        = $clientId
-    CLIENT_SECRET    = $clientSecret
+$vars = [ordered]@{
     GROUP_ID         = $groupId
     NOTEBOOK_ID      = $notebookId
     INTERNAL_DOMAINS = 'powerstacks.com'
-    READAI_SIGNING_KEY = '<paste from Read.AI Integrations > Workspace webhook>'
+    CONSUMER_DOMAINS = '(optional extra free-provider domains)'
+    READAI_API_TOKEN = '(encrypted) your Read.AI REST API token'
 }
-$settings.GetEnumerator() | ForEach-Object { "  {0,-18} = {1}" -f $_.Key, $_.Value }
-Write-Host "`nStore CLIENT_SECRET now; it cannot be retrieved again." -ForegroundColor Yellow
-Write-Host "Set these as the Function App's application settings (or in local.settings.json for local runs)." -ForegroundColor Yellow
+$vars.GetEnumerator() | ForEach-Object { "  {0,-18} = {1}" -f $_.Key, $_.Value }
+Write-Host "`nTenant: $tenantId" -ForegroundColor DarkGray
+Write-Host "No client secret is used; the runbook authenticates to Graph with the Automation managed identity." -ForegroundColor Yellow
+Write-Host "Mark READAI_API_TOKEN as an encrypted variable." -ForegroundColor Yellow
