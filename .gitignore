@@ -11,6 +11,13 @@ __pycache__/
 *.pyc
 .venv/
 
+# Azure Functions (local settings hold secrets)
+local.settings.json
+bin/
+obj/
+.python_packages/
+.azurefunctions/
+
 # OS / editor
 .DS_Store
 Thumbs.db
