@@ -44,9 +44,13 @@ $internalDomains = @()
 if ($env:INTERNAL_DOMAINS) {
     $internalDomains = $env:INTERNAL_DOMAINS.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 }
+$consumerDomains = @()
+if ($env:CONSUMER_DOMAINS) {
+    $consumerDomains = $env:CONSUMER_DOMAINS.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+}
 
 # --- 4. Derive the customer (section) and the page title ---
-$customer = Resolve-Customer -Participants $meeting.participants -InternalDomains $internalDomains
+$customer = Resolve-Customer -Participants $meeting.participants -InternalDomains $internalDomains -ConsumerDomains $consumerDomains
 $title    = Get-MeetingPageTitle $meeting
 
 # --- 5. Write to OneNote (idempotent: skip if the page already exists) ---

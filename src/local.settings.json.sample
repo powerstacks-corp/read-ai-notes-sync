@@ -11,6 +11,7 @@
     "CLIENT_SECRET": "app-registration-client-secret",
     "GROUP_ID": "m365-group-object-id",
     "NOTEBOOK_ID": "group-onenote-notebook-id",
-    "INTERNAL_DOMAINS": "powerstacks.com"
+    "INTERNAL_DOMAINS": "powerstacks.com",
+    "CONSUMER_DOMAINS": ""
   }
 }

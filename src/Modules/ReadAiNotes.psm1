@@ -12,6 +12,17 @@ $script:TwoLabelTlds = @(
     'com.au','net.au','org.au','co.uk','org.uk','co.nz','com.br','co.za','com.mx','co.in','com.sg'
 )
 
+# --- Free / consumer email providers. A meeting whose only external attendees
+#     use one of these does not identify a customer, so it falls to the Internal
+#     section instead of spawning a junk section like "Gmail". Extend at runtime
+#     with the CONSUMER_DOMAINS app setting. ---
+$script:DefaultConsumerDomains = @(
+    'gmail.com','googlemail.com','outlook.com','outlook.co.uk','hotmail.com','hotmail.co.uk',
+    'live.com','msn.com','yahoo.com','yahoo.co.uk','ymail.com','icloud.com','me.com','mac.com',
+    'aol.com','proton.me','protonmail.com','pm.me','gmx.com','mail.com','zoho.com','yandex.com',
+    'qq.com','163.com'
+)
+
 function Get-OrgNameFromDomain {
     <#
       contoso.com          -> Contoso
@@ -58,10 +69,14 @@ function Resolve-Customer {
     #>
     param(
         [object[]]$Participants,
-        [string[]]$InternalDomains = @()
+        [string[]]$InternalDomains = @(),
+        [string[]]$ConsumerDomains = @()   # merged with the built-in free-provider list
     )
 
     $internal = @($InternalDomains | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+    $consumer = @($script:DefaultConsumerDomains + (
+        $ConsumerDomains | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ }
+    )) | Select-Object -Unique
 
     $extDomains = @()
     foreach ($p in ($Participants | Where-Object { $_ })) {
@@ -72,6 +87,7 @@ function Resolve-Customer {
         $dom = $email.Substring($at + 1).Trim().ToLowerInvariant()
         if (-not $dom) { continue }
         if ($internal -contains $dom) { continue }
+        if ($consumer -contains $dom) { continue }   # free provider is not a customer
         $extDomains += $dom
     }
 

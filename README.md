@@ -20,6 +20,34 @@ The "customer" for a meeting is derived from the external attendee's email domai
 `jdoe@contoso.com` maps to Contoso), which is also the key used to match the Salesforce account.
 Meetings with no external attendee go to an "Internal" section.
 
+## Customer matching
+
+The **customer** for a meeting is the external attendee's **business email domain**
+(`jdoe@contoso.com` maps to a section named "Contoso"). Rules:
+
+- **Internal attendees** (domains in `INTERNAL_DOMAINS`) never define the customer.
+- **Free / consumer providers** (gmail, outlook, hotmail, yahoo, icloud, and the like, plus anything
+  in `CONSUMER_DOMAINS`) are ignored, so a personal-email guest never spawns a junk section such as
+  "Gmail".
+- A meeting with **no business external attendee** (only internal or consumer domains) goes to the
+  **Internal** section.
+- When several external companies attend, the most-represented domain wins.
+
+### Salesforce matching (later phase)
+
+When the Salesforce leg is added, a Salesforce miss must never create junk or block the OneNote write.
+The cascade:
+
+1. Match the attendee **email to a Contact (or Lead)** first, which is stronger than a domain guess.
+2. Log the meeting as a Task/Event with **WhoId** = that Contact/Lead and **WhatId** = the Contact's
+   Account when it has one.
+3. **Contact but no Account** maps to logging against the Contact only. Do **not** create an Account.
+4. **No contact, but the domain matches an Account** maps to logging against the Account.
+5. **No match** maps to skipping Salesforce (still write the OneNote page); optionally list it for review.
+
+Salesforce records are **never auto-created** from a webhook by default. If account creation is ever
+enabled, it is opt-in and business-domains-only.
+
 ## Architecture
 
 ```
