@@ -198,24 +198,35 @@ function New-OneNotePage {
 
 function Get-ReadAiMeetings {
     <#
-      Lists meetings (newest first), optionally since -SinceMs (epoch ms), paging
-      until has_more is false or -MaxPages is reached. NOTE: confirm the paging
-      cursor parameter name against Read.AI's API reference; this uses `cursor`
-      set to the last id, which matches the MCP behavior.
+      Lists meetings (newest first), optionally on/after -Since, paging on the
+      `cursor` (set to the last meeting id) until has_more is false or -MaxPages is
+      reached. Matches the documented /v1/meetings query shape:
+        start_time_ms.gte = epoch-ms integer lower bound
+        expand[]=<field>  = repeated, bracketed
+        cursor            = last object id from the prior page
+        limit             = max 10 (API cap)
+      Expansions come back inline, so no per-meeting detail call is needed.
     #>
     param(
         [Parameter(Mandatory)][string]$Token,
-        [long]$SinceMs = 0,
+        [datetime]$Since,
         [string]$Base = 'https://api.read.ai/v1',
-        [int]$Limit = 50,
-        [int]$MaxPages = 40
+        [int]$Limit = 10,
+        [string[]]$Expand = @('summary','action_items','key_questions','topics','chapter_summaries'),
+        [int]$MaxPages = 400
     )
-    $headers = @{ Authorization = "Bearer $Token"; Accept = 'application/json' }
+    $headers  = @{ Authorization = "Bearer $Token"; Accept = 'application/json' }
+    $expandQs = ($Expand | ForEach-Object { "expand[]=$_" }) -join '&'
+    $sinceMs  = 0
+    if ($PSBoundParameters.ContainsKey('Since') -and $Since) {
+        $sinceMs = ([DateTimeOffset]$Since.ToUniversalTime()).ToUnixTimeMilliseconds()
+    }
     $all = @(); $cursor = $null; $page = 0
     do {
         $uri = "$Base/meetings?limit=$Limit"
-        if ($SinceMs -gt 0) { $uri += "&start_time_ms.gte=$SinceMs" }
-        if ($cursor) { $uri += "&cursor=$cursor" }
+        if ($sinceMs -gt 0) { $uri += "&start_time_ms.gte=$sinceMs" }
+        if ($expandQs)      { $uri += "&$expandQs" }
+        if ($cursor)        { $uri += "&cursor=$cursor" }
         $resp = Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -ErrorAction Stop
         $batch = @($resp.data)
         $all += $batch

@@ -23,3 +23,6 @@ obj/
 Thumbs.db
 .vscode/
 .idea/
+
+# Module asset is built by the user (see README); not a source artifact
+module/ReadAiNotes.zip
